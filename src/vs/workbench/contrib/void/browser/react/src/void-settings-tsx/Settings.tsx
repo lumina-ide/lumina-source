@@ -689,14 +689,22 @@ const ProviderSetting = ({ providerName, settingName, subTextMd }: { providerNam
 	}, [voidSettingsService, providerName, settingName]);
 
 	const handleBrowse = useCallback(async () => {
-		const nativeHostService = accessor.get('INativeHostService');
-		const result = await nativeHostService.showOpenDialog({
-			title: 'Select GGUF Model',
-			properties: ['openFile'],
-			filters: [{ name: 'GGUF Models', extensions: ['gguf'] }]
-		});
-		if (result && result.filePaths && result.filePaths.length > 0) {
-			handleChangeValue(result.filePaths[0]);
+		try {
+			const nativeHostService = accessor.get('INativeHostService');
+			const result = await nativeHostService.showOpenDialog({
+				title: 'Select GGUF Model',
+				properties: ['openFile'],
+				filters: [{ name: 'GGUF Models', extensions: ['gguf'] }]
+			});
+			if (result && result.filePaths && result.filePaths.length > 0) {
+				let selectedPath = result.filePaths[0];
+				if (selectedPath.startsWith('file://')) {
+					selectedPath = decodeURIComponent(selectedPath.replace(/^file:\/\//, ''));
+				}
+				handleChangeValue(selectedPath);
+			}
+		} catch (err) {
+			console.error('Failed to open model file dialog:', err);
 		}
 	}, [accessor, handleChangeValue]);
 
@@ -717,6 +725,7 @@ const ProviderSetting = ({ providerName, settingName, subTextMd }: { providerNam
 				</div>
 				{settingName === 'modelPath' && (
 					<button
+						type="button"
 						onClick={handleBrowse}
 						className="px-3 py-1.5 text-xs font-semibold rounded bg-void-bg-1 border border-void-border-1 hover:brightness-110 text-void-fg-1"
 					>

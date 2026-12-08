@@ -45,6 +45,16 @@ export class EncryptionMainService implements IEncryptionMainService {
 			this.logService.trace('[EncryptionMainService] Encrypted value.');
 			return result;
 		} catch (e) {
+			if (isLinux && safeStorage.setUsePlainTextEncryption) {
+				try {
+					this.logService.warn('[EncryptionMainService] Encryption failed on Linux, falling back to plain text encryption...');
+					safeStorage.setUsePlainTextEncryption(true);
+					return JSON.stringify(safeStorage.encryptString(value));
+				} catch (fallbackErr) {
+					this.logService.error(fallbackErr);
+					throw fallbackErr;
+				}
+			}
 			this.logService.error(e);
 			throw e;
 		}

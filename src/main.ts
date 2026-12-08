@@ -311,6 +311,12 @@ function configureCommandlineSwitchesSync(cliArgs: NativeParsedArgs) {
 		}
 	});
 
+	// Default to basic password store on Linux before app ready if not explicitly set,
+	// preventing safeStorage encryption failures when keyring/secret-service is unavailable.
+	if (process.platform === 'linux' && !cliArgs['password-store'] && !app.commandLine.getSwitchValue('password-store')) {
+		app.commandLine.appendSwitch('password-store', 'basic');
+	}
+
 	// Following features are enabled from the runtime:
 	// `DocumentPolicyIncludeJSCallStacksInCrashReports` - https://www.electronjs.org/docs/latest/api/web-frame-main#framecollectjavascriptcallstack-experimental
 	const featuresToEnable =

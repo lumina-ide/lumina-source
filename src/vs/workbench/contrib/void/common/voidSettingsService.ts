@@ -239,6 +239,7 @@ class VoidSettingsService extends Disposable implements IVoidSettingsService {
 
 	private readonly _resolver: () => void
 	waitForInitState: Promise<void> // await this if you need a valid state initially
+	private _didMutateBeforeInit = false;
 
 	constructor(
 		@IStorageService private readonly _storageService: IStorageService,
@@ -261,12 +262,20 @@ class VoidSettingsService extends Disposable implements IVoidSettingsService {
 
 
 
+	private static readonly PLAIN_STATE_PREFIX = '__LUMINA_PLAIN__:';
+
+	private async _commitState(newState: Omit<VoidSettingsState, '_modelOptions'>): Promise<void> {
+		this._didMutateBeforeInit = true;
+		this.state = _validatedModelState(newState);
+		// Notify listeners immediately so UI never stalls or breaks if storage/encryption fails
+		this._onDidChangeState.fire();
+		await this._storeState();
+	}
+
 	dangerousSetState = async (newState: VoidSettingsState) => {
-		this.state = _validatedModelState(newState)
-		await this._storeState()
-		this._onDidChangeState.fire()
-		this._onUpdate_syncApplyToChat()
-		this._onUpdate_syncSCMToChat()
+		await this._commitState(newState);
+		this._onUpdate_syncApplyToChat();
+		this._onUpdate_syncSCMToChat();
 	}
 	async resetState() {
 		await this.dangerousSetState(defaultState())
@@ -339,9 +348,11 @@ class VoidSettingsService extends Disposable implements IVoidSettingsService {
 			readS = defaultState()
 		}
 
-		this.state = readS
-		this.state = _stateWithMergedDefaultModels(this.state)
-		this.state = _validatedModelState(this.state);
+		if (!this._didMutateBeforeInit) {
+			this.state = readS
+			this.state = _stateWithMergedDefaultModels(this.state)
+			this.state = _validatedModelState(this.state);
+		}
 
 
 		this._resolver();
@@ -351,21 +362,42 @@ class VoidSettingsService extends Disposable implements IVoidSettingsService {
 
 
 	private async _readState(): Promise<VoidSettingsState> {
-		const encryptedState = this._storageService.get(VOID_SETTINGS_STORAGE_KEY, StorageScope.APPLICATION)
+		const storedState = this._storageService.get(VOID_SETTINGS_STORAGE_KEY, StorageScope.APPLICATION)
 
-		if (!encryptedState)
+		if (!storedState)
 			return defaultState()
 
-		const stateStr = await this._encryptionService.decrypt(encryptedState)
-		const state = JSON.parse(stateStr)
-		return state
+		if (storedState.startsWith(VoidSettingsService.PLAIN_STATE_PREFIX)) {
+			return JSON.parse(storedState.slice(VoidSettingsService.PLAIN_STATE_PREFIX.length))
+		}
+
+		try {
+			const stateStr = await this._encryptionService.decrypt(storedState)
+			return JSON.parse(stateStr)
+		} catch (e) {
+			if (storedState.trim().startsWith('{')) {
+				return JSON.parse(storedState)
+			}
+			throw e
+		}
 	}
 
 
 	private async _storeState() {
-		const state = this.state
-		const encryptedState = await this._encryptionService.encrypt(JSON.stringify(state))
-		this._storageService.store(VOID_SETTINGS_STORAGE_KEY, encryptedState, StorageScope.APPLICATION, StorageTarget.USER);
+		const serialized = JSON.stringify(this.state)
+		let valueToStore: string
+		try {
+			valueToStore = await this._encryptionService.encrypt(serialized)
+		} catch {
+			try {
+				await this._encryptionService.setUsePlainTextEncryption()
+				valueToStore = await this._encryptionService.encrypt(serialized)
+			} catch (fallbackErr) {
+				console.warn('[VoidSettingsService] Encryption unavailable, falling back to plaintext storage:', fallbackErr)
+				valueToStore = VoidSettingsService.PLAIN_STATE_PREFIX + serialized
+			}
+		}
+		this._storageService.store(VOID_SETTINGS_STORAGE_KEY, valueToStore, StorageScope.APPLICATION, StorageTarget.USER);
 	}
 
 	setSettingOfProvider: SetSettingOfProviderFn = async (providerName, settingName, newVal) => {
@@ -395,10 +427,7 @@ class VoidSettingsService extends Disposable implements IVoidSettingsService {
 			mcpUserStateOfName: newMCPUserStateOfName,
 		}
 
-		this.state = _validatedModelState(newState)
-
-		await this._storeState()
-		this._onDidChangeState.fire()
+		await this._commitState(newState)
 
 	}
 
@@ -420,9 +449,7 @@ class VoidSettingsService extends Disposable implements IVoidSettingsService {
 				[settingName]: newVal
 			}
 		}
-		this.state = _validatedModelState(newState)
-		await this._storeState()
-		this._onDidChangeState.fire()
+		await this._commitState(newState)
 
 		// hooks
 		if (this.state.globalSettings.syncApplyToChat) this._onUpdate_syncApplyToChat()
@@ -440,10 +467,7 @@ class VoidSettingsService extends Disposable implements IVoidSettingsService {
 			}
 		}
 
-		this.state = _validatedModelState(newState)
-
-		await this._storeState()
-		this._onDidChangeState.fire()
+		await this._commitState(newState)
 
 		// hooks
 		if (featureName === 'Chat') {
@@ -471,10 +495,7 @@ class VoidSettingsService extends Disposable implements IVoidSettingsService {
 				}
 			}
 		}
-		this.state = _validatedModelState(newState)
-
-		await this._storeState()
-		this._onDidChangeState.fire()
+		await this._commitState(newState)
 	}
 
 	setOverridesOfModel = async (providerName: ProviderName, modelName: string, overrides: Partial<ModelOverrides> | undefined) => {
@@ -492,9 +513,7 @@ class VoidSettingsService extends Disposable implements IVoidSettingsService {
 			}
 		};
 
-		this.state = _validatedModelState(newState);
-		await this._storeState();
-		this._onDidChangeState.fire();
+		await this._commitState(newState);
 
 		this._metricsService.capture('Update Model Overrides', { providerName, modelName, overrides });
 	}
@@ -572,9 +591,7 @@ class VoidSettingsService extends Disposable implements IVoidSettingsService {
 				...newStates
 			}
 		};
-		this.state = _validatedModelState(newState);
-		await this._storeState();
-		this._onDidChangeState.fire();
+		await this._commitState(newState);
 		this._metricsService.capture('Set MCP Server States', { newStates });
 	}
 
